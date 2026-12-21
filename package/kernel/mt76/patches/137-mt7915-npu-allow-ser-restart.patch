@@ -1,0 +1,266 @@
+From aa601bfe9d12fe55cdacf075ea4d9c2cf83bb975 Mon Sep 17 00:00:00 2001
+From: PonWrt <ponwrt@local>
+Date: Mon, 21 Dec 2026 10:21:45 +0000
+Subject: [PATCH] mt76: mt7915: allow NPU SER recovery and restart without
+ permanent retirement
+
+
+diff --git a/mt7915/dma.c b/mt7915/dma.c
+index 94772f9..bb6bd1c 100644
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ /* Copyright (C) 2020 MediaTek Inc. */
+ 
++#include <linux/delay.h>
+ #include "mt7915.h"
+ #include "../dma.h"
+ #include "mac.h"
+@@ -651,8 +652,11 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 
+ 	if (mt7915_npu_active(dev)) {
+ 		err = mt7915_npu_stop(dev);
+-		if (err || !mt7915_npu_is_98k(dev))
++		if (!mt7915_npu_is_98k(dev))
+ 			return err ? err : -EOPNOTSUPP;
++		if (err)
++			dev_warn(dev->mt76.dev,
++				 "NPU stop failed during DMA reset: %d\n", err);
+ 	}
+ 
+ 	/* clean up hw queues */
+@@ -668,14 +672,33 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 	mt76_for_each_q_rx(&dev->mt76, i)
+ 		mt76_queue_rx_cleanup(dev, &dev->mt76.q_rx[i]);
+ 
++	if (mtk_wed_device_active(wed)) {
++		if (force)
++			mtk_wed_device_stop(wed);
++		mtk_wed_device_dma_reset(wed);
++	}
++
+ 	/* reset wfsys */
+-	if (force)
++	if (force) {
++		if (mt7915_npu_active(dev))
++			usleep_range(2000, 3000);
+ 		mt7915_wfsys_reset(dev);
+-
+-	if (mtk_wed_device_active(wed))
+-		mtk_wed_device_dma_reset(wed);
++	}
+ 
+ 	mt7915_dma_disable(dev, force);
++
++	if (mtk_wed_device_active(wed) && !is_mt798x(&dev->mt76)) {
++		u8 wed_control_rx1 = is_mt7915(&dev->mt76) ? 1 : 2;
++
++		mt76_set(dev, MT_WFDMA_HOST_CONFIG,
++			 MT_WFDMA_HOST_CONFIG_WED);
++		mt76_wr(dev, MT_WFDMA_WED_RING_CONTROL,
++			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX0, 18) |
++			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_TX1, 19) |
++			FIELD_PREP(MT_WFDMA_WED_RING_CONTROL_RX1,
++				   wed_control_rx1));
++	}
++
+ 	mt76_wed_dma_reset(&dev->mt76);
+ 
+ 	/* reset hw queues */
+@@ -722,6 +745,13 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+ 		}
+ 	}
+ 
++	if (mt7915_npu_active(dev)) {
++		err = mt7915_npu_rx_reset(dev);
++		if (err)
++			dev_err(dev->mt76.dev,
++				"NPU RX ring reset failed: %d\n", err);
++	}
++
+ 	if (mtk_wed_device_active(wed) && is_mt7915(&dev->mt76))
+ 		mt76_rmw(dev, MT_WFDMA0_EXT0_CFG, MT_WFDMA0_EXT0_RXWB_KEEP,
+ 			 MT_WFDMA0_EXT0_RXWB_KEEP);
+diff --git a/mt7915/mac.c b/mt7915/mac.c
+index 39f1de9..3236829 100644
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1393,6 +1393,10 @@ mt7915_mac_restart(struct mt7915_dev *dev)
+ 	if (ret)
+ 		goto out;
+ 
++	ret = mt7915_npu_start(dev);
++	if (ret)
++		goto out;
++
+ 	/* set the necessary init items */
+ 	ret = mt7915_mcu_set_eeprom(dev);
+ 	if (ret)
+@@ -1559,6 +1563,9 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+ 		mtk_wed_device_stop(&dev->mt76.mmio.wed);
+ 
++	if (mt7915_npu_active(dev))
++		mt7915_npu_stop(dev);
++
+ 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_STOPPED);
+ 
+ 	if (mt7915_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
+@@ -1577,6 +1584,14 @@ void mt7915_mac_reset_work(struct work_struct *work)
+ 	/* enable DMA Tx/Rx and interrupt */
+ 	mt7915_dma_start(dev, false, false);
+ 
++	if (mt7915_npu_active(dev)) {
++		int err = mt7915_npu_start(dev);
++
++		if (err)
++			dev_err(dev->mt76.dev,
++				"NPU start failed after SER: %d\n", err);
++	}
++
+ 	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+ 	clear_bit(MT76_RESET, &dev->mphy.state);
+ 	if (phy2)
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
+index 7eee937..4800513 100644
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -618,6 +618,7 @@ bool mt7915_npu_is_98k(struct mt7915_dev *dev);
+ int mt7915_npu_init(struct mt7915_dev *dev);
+ int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
+ 			unsigned int count, u32 regs);
++int mt7915_npu_rx_reset(struct mt7915_dev *dev);
+ int mt7915_npu_start(struct mt7915_dev *dev);
+ int mt7915_npu_stop(struct mt7915_dev *dev);
+ void mt7915_npu_cleanup(struct mt7915_dev *dev);
+@@ -673,6 +674,11 @@ static inline int mt7915_npu_rx_ring(struct mt7915_dev *dev,
+ 	return -EOPNOTSUPP;
+ }
+ 
++static inline int mt7915_npu_rx_reset(struct mt7915_dev *dev)
++{
++	return 0;
++}
++
+ static inline int mt7915_npu_start(struct mt7915_dev *dev)
+ {
+ 	return 0;
+diff --git a/mt7915/npu.c b/mt7915/npu.c
+index 3f84e3a..cf193f7 100644
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /* Airoha legacy NPU receive transport for PCIe MT7915/MT7916 radios. */
+ #include <linux/debugfs.h>
++#include <linux/delay.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/mm.h>
+ #include <linux/of.h>
+@@ -57,6 +58,7 @@ struct mt7915_npu_queue {
+ 	u32 regs;
+ 	u32 radio_regs;
+ 	u32 radio_desc;
++	u16 radio_count;
+ 	u16 head;
+ 	u16 total;
+ 	u8 part;
+@@ -480,6 +482,7 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
+ 			napi_disable(&q->napi);
+ 			q->napi_enabled = false;
+ 		}
++		mt7915_npu_drop_partial(q);
+ 		/* A poll completing concurrently with stop must leave IRQs masked. */
+ 		airoha_npu_wlan_disable_irq(priv->npu, q->band);
+ 		if (!priv->published)
+@@ -514,6 +517,8 @@ void mt7915_npu_cleanup(struct mt7915_dev *dev)
+ 	/* The legacy ABI has no documented DMA-drain acknowledgment. */
+ 	if (mt7915_npu_stop(dev))
+ 		dev_err(dev->mt76.dev, "NPU stop request failed\n");
++	if (priv->published)
++		priv->retired = true;
+ 	spin_lock_bh(&mt7915_intra_lock);
+ 	list_del_init(&priv->intra_node);
+ 	spin_unlock_bh(&mt7915_intra_lock);
+@@ -885,6 +890,7 @@ int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
+ 	if (!(dev->npu->band_mask & BIT(band)))
+ 		return -EINVAL;
+ 	q->radio_regs = regs;
++	q->radio_count = count;
+ 	err = mt7915_npu_send(dev, band, WLAN_FUNC_SET_WAIT_PCIE_ADDR,
+ 			      lower_32_bits(pcie_addr), GFP_KERNEL);
+ 	if (err)
+@@ -911,6 +917,44 @@ int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
+ 	return 0;
+ }
+ 
++int mt7915_npu_rx_reset(struct mt7915_dev *dev)
++{
++	struct mt7915_npu *priv = dev->npu;
++	bool is_98k;
++	int i, err;
++
++	if (!priv)
++		return 0;
++
++	is_98k = airoha_npu_is_mt7916_rx_only(priv->npu);
++	if (is_98k)
++		usleep_range(2000, 3000);
++
++	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
++		struct mt7915_npu_queue *q = &priv->q[i];
++		enum mt76_rxq_id qid = i ? MT_RXQ_BAND1 : MT_RXQ_MAIN;
++
++		if (!(priv->band_mask & BIT(i)))
++			continue;
++		if (!q->radio_regs || !q->radio_count)
++			continue;
++
++		if (is_98k) {
++			err = mt7915_npu_rx_ring(dev, qid, q->radio_count,
++						 q->radio_regs);
++			if (err)
++				return err;
++		} else if (q->radio_desc) {
++			mt76_wr(dev, q->radio_regs, q->radio_desc);
++			mt76_wr(dev, q->radio_regs + 4, q->radio_count);
++			mt76_wr(dev, q->radio_regs + 8, q->radio_count - 1);
++			mt76_wr(dev, q->radio_regs + 0xc, 0);
++		}
++	}
++
++	return 0;
++}
++
+ int mt7915_npu_start(struct mt7915_dev *dev)
+ {
+ 	struct mt7915_npu *priv = dev->npu;
+@@ -952,6 +996,7 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+ 				dma_wmb();
+ 				regmap_write(priv->npu->regmap, q->regs, lower_32_bits(q->desc_dma));
+ 			} else {
++				dma_wmb();
+ 				regmap_write(priv->npu->regmap, q->regs + 0xc, q->head);
+ 			}
+ 		} else {
+@@ -983,6 +1028,16 @@ int mt7915_npu_start(struct mt7915_dev *dev)
+ 				return err;
+ 			}
+ 		}
++		if (airoha_npu_is_mt7916_rx_only(priv->npu)) {
++			err = mt7915_npu_send(dev, i,
++					      WLAN_FUNC_SET_WAIT_IS_FORCE_TO_CPU,
++					      0, GFP_KERNEL);
++			if (err) {
++				mt7915_npu_stop(dev);
++				return err;
++	priv->direct = true;
++			}
++		}
+ 		err = mt7915_npu_send(dev, i, WLAN_FUNC_SET_WAIT_NPU_INIT_DONE, 1, GFP_KERNEL);
+ 		if (err) {
+ 			mt7915_npu_stop(dev);
+-- 
+2.39.5
+

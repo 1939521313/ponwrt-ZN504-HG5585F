@@ -1,0 +1,37 @@
+From faf3c27a05f0689603be67f114417186e2541a82 Mon Sep 17 00:00:00 2001
+From: PonWrt <ponwrt@local>
+Date: Mon, 21 Dec 2026 10:14:17 +0000
+Subject: [PATCH] firewall4: resolve macvlan lower devices for flowtable
+
+
+diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
+index f25a41e..0cf2088 100644
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -494,6 +494,23 @@ function resolve_lower_devices(devstatus, devname, use_prefix) {
+ 
+ 			break;
+ 
++		case 'ethernet':
++		case 'macvlan':
++		case null:
++			/* A macvlan forwards through the device below it, which is
++			   what a flow leaving through the macvlan ends at, while the
++			   macvlan itself still carries the software path.  Unmanaged
++			   macvlans lack DEVTYPE in uevent, so devtype can be null. */
++			push(devs, devname);
++
++			let lower;
++
++			while ((lower = dir.read()) != null)
++				if (index(lower, "lower_") === 0)
++					push(devs, ...resolve_lower_devices(devstatus, substr(lower, 6)));
++
++			break;
++
+ 		default:
+ 			push(devs, ...resolve_offload_port(devname, use_prefix));
+ 
+-- 
+2.39.5
+

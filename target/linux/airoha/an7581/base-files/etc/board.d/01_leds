@@ -36,6 +36,9 @@ gemtek,xg2010g)
 	;;
 nokia,xg-040g-md-ubi|\
 nokia,xg-040g-tf-ubi)
+	if [ "$board" = "nokia,xg-040g-md-ubi" ]; then
+		ucidef_set_led_netdev "lan1" "lan1" "mt7530-0:0f:green:lan-1" "lan1" "link tx rx"
+	fi
 	ucidef_set_led_netdev "lan2" "lan2" "mt7530-0:0a:green:lan-2" "lan2" "link tx rx"
 	ucidef_set_led_netdev "lan3" "lan3" "mt7530-0:0b:green:lan-3" "lan3" "link tx rx"
 	ucidef_set_led_netdev "lan4" "lan4" "mt7530-0:0c:green:lan-4" "lan4" "link tx rx"
@@ -58,9 +61,16 @@ fiberhome,an4475-g2)
 	#  - usb1/usb2 写的 usb3-port1 / usb4-port1 在本 SoC 上不存在（只有 usb1/usb2 两条根
 	#    hub），触发器根本没生效，等于把灯交给 ledpaneld 之外再加一层空绑定
 	;;
-fiberhome,hg5385f-ct|\
-fiberhome,hg5585f-ct)
+fiberhome,hg5385f-ct)
 	# No GE port or USB3.0 LED on this panel.
+	ucidef_set_led_usbport "usb1" "USB 1" "blue:usb-1" "usb3-port1" "usb4-port1"
+	;;
+fiberhome,hg5585f-ct)
+	ucidef_set_led_netdev "lan1" "lan1" "blue:lan-1" "lan1" "link tx rx"
+	ucidef_set_led_netdev "lan2" "lan2" "blue:lan-2" "lan2" "link tx rx"
+	ucidef_set_led_netdev "lan3" "lan3" "blue:lan-3" "lan3" "link tx rx"
+	ucidef_set_led_netdev "lan4" "lan4" "blue:lan-4" "lan4" "link tx rx"
+	# Telecom (CT) standard panel features one USB 2.0 port.
 	ucidef_set_led_usbport "usb1" "USB 1" "blue:usb-1" "usb3-port1" "usb4-port1"
 	;;
 
