@@ -94,55 +94,64 @@ fi
 
 # 5. 集成 NNdroid 关键优化：EN7572 激光冷启动防抖 & LOID 补零方向与原始报文字节展示
 TOP_DIR="$(pwd)"
+
+apply_feed_patch() {
+    local feed_dir="$1"
+    local patch_file="$2"
+    local desc="$3"
+    if (cd "$feed_dir" && git apply --check "$patch_file" 2>/dev/null); then
+        echo "--> Applying ${desc}..."
+        (cd "$feed_dir" && git apply "$patch_file")
+    elif patch -d "$feed_dir" -p1 -N --fuzz=2 --dry-run < "$patch_file" >/dev/null 2>&1; then
+        echo "--> Applying ${desc} (with fuzz<=2)..."
+        patch -d "$feed_dir" -p1 -N --fuzz=2 --no-backup-if-mismatch < "$patch_file"
+    else
+        echo "--> Skipping ${desc} (already absorbed upstream or context changed)"
+    fi
+}
+
 if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" ]; then
-    echo "--> Applying EN7572 burst laser latch recovery patch to pon_drivers..."
-    (cd feeds/pon_drivers && git apply --check "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" 2>/dev/null && git apply "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch") || true
+    apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" "EN7572 burst laser latch recovery patch to pon_drivers"
     ./scripts/feeds install -p pon_drivers -f || true
 fi
 
 if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" ]; then
     if ! grep -q "xgpon_rx_overrun_recovery" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c" 2>/dev/null; then
-        echo "--> Applying XG-PON O5 RX MBI FIFO overrun recovery patch to pon_drivers..."
-        (cd feeds/pon_drivers && git apply --check "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" && git apply "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch")
+        apply_feed_patch "feeds/pon_drivers" "$TOP_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" "XG-PON O5 RX MBI FIFO overrun recovery patch to pon_drivers"
     fi
-    ./scripts/feeds install -p pon_drivers -f
+    ./scripts/feeds install -p pon_drivers -f || true
 fi
 
 if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" ]; then
-    echo "--> Applying LOID padding & wire byte preview patch to pon_userspace..."
-    (cd feeds/pon_userspace && git apply --check "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" 2>/dev/null && git apply "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch") || true
+    apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" "LOID padding & wire byte preview patch to pon_userspace"
     ./scripts/feeds install -p pon_userspace -f || true
 fi
 
 if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/03-pon-userspace-iptv-bridge-mac-fix.patch" ]; then
-    echo "--> Applying IPTV bridge MAC flipping root-fix patch to pon_userspace..."
-    (cd feeds/pon_userspace && git apply --check "$TOP_DIR/patches/03-pon-userspace-iptv-bridge-mac-fix.patch" 2>/dev/null && git apply "$TOP_DIR/patches/03-pon-userspace-iptv-bridge-mac-fix.patch") || true
+    apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/03-pon-userspace-iptv-bridge-mac-fix.patch" "IPTV bridge MAC flipping root-fix patch to pon_userspace"
     ./scripts/feeds install -p pon_userspace -f || true
 fi
 
 if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/07-pon-userspace-ctc-preserve-all-vlans.patch" ]; then
     if ! grep -q "MAX_VLAN_OBJECTS" "./feeds/pon_userspace/airoha-pon-daemons/src/src/oam/ctc.rs" 2>/dev/null; then
-        echo "--> Applying CTC OAM preserve-all-VLANs patch (upstream pon-userspace PR #14)..."
-        (cd feeds/pon_userspace && git apply --check "$TOP_DIR/patches/07-pon-userspace-ctc-preserve-all-vlans.patch" && git apply "$TOP_DIR/patches/07-pon-userspace-ctc-preserve-all-vlans.patch")
+        apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/07-pon-userspace-ctc-preserve-all-vlans.patch" "CTC OAM preserve-all-VLANs patch (upstream pon-userspace PR #14)"
     fi
-    ./scripts/feeds install -p pon_userspace -f
+    ./scripts/feeds install -p pon_userspace -f || true
 fi
 
 if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/08-pon-userspace-huawei-omci-me.patch" ]; then
     if ! grep -q "CLASS_VENDOR_65346" "./feeds/pon_userspace/airoha-pon-daemons/src/src/omci/schema.rs" 2>/dev/null; then
-        echo "--> Applying Huawei OLT OMCI vendor ME & ANI-G patch (upstream pon-userspace PR #17)..."
-        (cd feeds/pon_userspace && git apply --check "$TOP_DIR/patches/08-pon-userspace-huawei-omci-me.patch" && git apply "$TOP_DIR/patches/08-pon-userspace-huawei-omci-me.patch")
+        apply_feed_patch "feeds/pon_userspace" "$TOP_DIR/patches/08-pon-userspace-huawei-omci-me.patch" "Huawei OLT OMCI vendor ME & ANI-G patch (upstream pon-userspace PR #17)"
     fi
-    ./scripts/feeds install -p pon_userspace -f
+    ./scripts/feeds install -p pon_userspace -f || true
 fi
 
 # 6.1 修复 LuCI Web 刷写系统在大配置保留压缩超过 5 秒时过早重连刷新页面问题
 if [ -d "./feeds/luci" ] && [ -f "$TOP_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch" ]; then
     if ! grep -q "waitOfflineThenReconnect" "./feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js" 2>/dev/null; then
-        echo "--> Applying LuCI flash wait-offline-before-reconnect patch..."
-        (cd feeds/luci && git apply --check "$TOP_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch" && git apply "$TOP_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch")
+        apply_feed_patch "feeds/luci" "$TOP_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch" "LuCI flash wait-offline-before-reconnect patch"
     fi
-    ./scripts/feeds install -p luci -f luci-mod-system
+    ./scripts/feeds install -p luci -f luci-mod-system || true
 fi
 
 # 6.2 修复 rtp2httpd init 脚本在未设置可选布尔字段时触发 BusyBox ash "out of range" 警告
